@@ -176,7 +176,8 @@ function InviteAcceptContent() {
       const payload = await response.json();
       setLinkNotice(
         response.ok
-          ? payload.message || "Check your email for a secure link."
+          ? payload.message ||
+              "Check your email for a secure link. If it hasn't arrived in a few minutes, check your spam or junk folder."
           : payload.error || "We couldn't send the link. Please try again."
       );
     } catch {

@@ -31,7 +31,7 @@ export function buildInviteShareMessage(details: InviteShareDetails, shareUrl: s
     `Hi! You've been invited to rent ${place || "a property"} on RentSecure.`,
     `Accept your invitation here${expiryText}: ${shareUrl}`,
     "",
-    "You'll confirm it with the email address your landlord invited.",
+    "You'll confirm it with the email address your landlord invited. If our email doesn't arrive, please check your spam or junk folder.",
   ].join("\n");
 }
 

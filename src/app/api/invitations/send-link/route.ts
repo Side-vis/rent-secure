@@ -54,7 +54,7 @@ export async function POST(request: NextRequest) {
       Date.now() - new Date(invitation.link_sent_at).getTime() < RESEND_COOLDOWN_MS
     ) {
       return NextResponse.json(
-        { error: "A link was just sent. Check your inbox, or try again in a minute." },
+        { error: "A link was just sent. Check your inbox and spam folder, or try again in a minute." },
         { status: 429 }
       );
     }
@@ -88,7 +88,7 @@ export async function POST(request: NextRequest) {
 
     if (!claimed) {
       return NextResponse.json(
-        { error: "A link was just sent. Check your inbox, or try again in a minute." },
+        { error: "A link was just sent. Check your inbox and spam folder, or try again in a minute." },
         { status: 429 }
       );
     }
@@ -127,7 +127,7 @@ export async function POST(request: NextRequest) {
     }
 
     return NextResponse.json({
-      message: `We've emailed a secure link to ${maskEmail(tenantEmail)}. Open it to continue.`,
+      message: `We've emailed a secure link to ${maskEmail(tenantEmail)}. Open it to continue. If it hasn't arrived in a few minutes, check your spam or junk folder.`,
     });
   } catch (error) {
     console.error("Failed to send invite sign-in link", error);
