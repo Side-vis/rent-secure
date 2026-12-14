@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { supabase } from "@/lib/supabase/client";
+import InviteSharePanel from "@/components/landlord/InviteSharePanel";
+import type { InviteShareDetails } from "@/lib/inviteShare";
 
 type PropertyOption = {
   id: string;
@@ -20,6 +22,8 @@ type InviteItem = {
   id: string;
   property_id: string;
   tenant_email: string;
+  tenant_phone: string | null;
+  share_code: string;
   status: "pending" | "accepted" | "expired" | "revoked";
   unit_label: string | null;
   expires_at: string;
@@ -59,7 +63,10 @@ export default function LandlordTenantsManager() {
   const [tenancies, setTenancies] = useState<TenancyItem[]>([]);
   const [selectedPropertyId, setSelectedPropertyId] = useState("");
   const [tenantEmail, setTenantEmail] = useState("");
+  const [tenantPhone, setTenantPhone] = useState("");
   const [unitLabel, setUnitLabel] = useState("");
+  const [latestShare, setLatestShare] = useState<InviteShareDetails | null>(null);
+  const [sharingInviteId, setSharingInviteId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [repairingInviteId, setRepairingInviteId] = useState<string | null>(null);
@@ -194,7 +201,7 @@ export default function LandlordTenantsManager() {
       supabase
         .from("tenant_invitations")
         .select(
-          "id, property_id, tenant_email, status, unit_label, expires_at, created_at, properties(title)"
+          "id, property_id, tenant_email, tenant_phone, share_code, status, unit_label, expires_at, created_at, properties(title)"
         )
         .order("created_at", { ascending: false })
         .limit(25),
@@ -252,6 +259,7 @@ export default function LandlordTenantsManager() {
     event.preventDefault();
     setSubmitting(true);
     setStatus(null);
+    setLatestShare(null);
 
     try {
       const {
@@ -273,21 +281,31 @@ export default function LandlordTenantsManager() {
         body: JSON.stringify({
           propertyId: selectedPropertyId,
           tenantEmail,
+          tenantPhone: tenantPhone || undefined,
           unitLabel: unitLabel || undefined,
         }),
       });
 
       const payload = await response.json();
 
+      // The invite exists (even if the email failed): offer the share link.
+      if (payload.share) {
+        setLatestShare(payload.share as InviteShareDetails);
+      }
+
       if (!response.ok) {
         const detail = payload.detail ? ` (${payload.detail})` : "";
         setStatus((payload.error || "Failed to create invitation") + detail);
+        if (payload.share) {
+          await loadData();
+        }
         setSubmitting(false);
         return;
       }
 
       setStatus(payload.message || "Invitation sent.");
       setTenantEmail("");
+      setTenantPhone("");
       setUnitLabel("");
       await loadData();
     } catch {
@@ -466,6 +484,23 @@ export default function LandlordTenantsManager() {
             </label>
 
             <label className="grid gap-2 text-sm text-slate-200">
+              Tenant WhatsApp / phone (optional)
+              <input
+                type="tel"
+                inputMode="tel"
+                autoComplete="off"
+                value={tenantPhone}
+                onChange={(event) => setTenantPhone(event.target.value)}
+                placeholder="+233 24 123 4567"
+                className="rounded-2xl border border-slate-800 bg-slate-950 px-4 py-3 text-slate-100 outline-none ring-slate-600 focus:ring"
+              />
+              <span className="text-xs text-slate-500">
+                Include the country code. Used to open WhatsApp or SMS straight to the
+                tenant&apos;s chat when you share the invite.
+              </span>
+            </label>
+
+            <label className="grid gap-2 text-sm text-slate-200">
               Available unit (optional)
               {unitsTableMissing ? (
                 <input
@@ -504,6 +539,13 @@ export default function LandlordTenantsManager() {
             >
               {submitting ? "Processing..." : "Send invite"}
             </button>
+
+            {latestShare ? (
+              <InviteSharePanel
+                details={latestShare}
+                onClose={() => setLatestShare(null)}
+              />
+            ) : null}
 
             {properties.length === 0 ? (
               <p className="text-xs text-slate-500">
@@ -584,7 +626,33 @@ export default function LandlordTenantsManager() {
                               ? "Repairing..."
                               : "Force re-link"}
                           </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSharingInviteId((current) =>
+                                current === invite.id ? null : invite.id
+                              )
+                            }
+                            aria-expanded={sharingInviteId === invite.id}
+                            className="rounded-xl border border-cyan-600/70 px-2 py-1 text-[11px] font-semibold uppercase tracking-[0.15em] text-cyan-200 transition hover:bg-cyan-500/10"
+                          >
+                            Share
+                          </button>
                         </div>
+                        {sharingInviteId === invite.id ? (
+                          <div className="mt-3">
+                            <InviteSharePanel
+                              details={{
+                                shareCode: invite.share_code,
+                                propertyTitle: invite.properties?.title ?? null,
+                                unitLabel: invite.unit_label,
+                                expiresAt: invite.expires_at,
+                                tenantPhone: invite.tenant_phone,
+                              }}
+                              onClose={() => setSharingInviteId(null)}
+                            />
+                          </div>
+                        ) : null}
                       </li>
                     );
                   })}

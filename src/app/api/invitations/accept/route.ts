@@ -1,26 +1,17 @@
-import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabase/admin";
+import { findInvitation, getBearerToken, isInvitationExpired } from "@/lib/invitations";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 
 type AcceptBody = {
+  /** Token from the invitation email link. */
   token?: string;
+  /** Code from a shared (WhatsApp, SMS, copied) invite link. */
+  code?: string;
 };
-
-function hashToken(token: string) {
-  return crypto.createHash("sha256").update(token).digest("hex");
-}
-
-function getBearerToken(request: NextRequest) {
-  const authHeader = request.headers.get("authorization") || "";
-  if (!authHeader.toLowerCase().startsWith("bearer ")) {
-    return null;
-  }
-  return authHeader.slice(7);
-}
 
 export async function POST(request: NextRequest) {
   try {
@@ -54,25 +45,17 @@ export async function POST(request: NextRequest) {
     }
 
     const body = (await request.json()) as AcceptBody;
-    const rawToken = body.token?.trim();
 
-    if (!rawToken) {
+    if (!body.token?.trim() && !body.code?.trim()) {
       return NextResponse.json(
         { error: "Invitation token is required" },
         { status: 400 }
       );
     }
 
-    const tokenHash = hashToken(rawToken);
-    const { data: invitation, error: invitationError } = await supabaseAdmin
-      .from("tenant_invitations")
-      .select(
-        "id, landlord_id, property_id, tenant_email, tenant_user_id, unit_label, status, expires_at"
-      )
-      .eq("token_hash", tokenHash)
-      .maybeSingle();
+    const invitation = await findInvitation({ token: body.token, code: body.code });
 
-    if (invitationError || !invitation) {
+    if (!invitation) {
       return NextResponse.json(
         { error: "Invitation not found" },
         { status: 404 }
@@ -86,7 +69,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (new Date(invitation.expires_at).getTime() < Date.now()) {
+    if (isInvitationExpired(invitation)) {
       await supabaseAdmin
         .from("tenant_invitations")
         .update({ status: "expired" })

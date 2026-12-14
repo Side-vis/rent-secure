@@ -1,9 +1,14 @@
-import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabase/admin";
-import { sendTenantInviteEmail } from "@/lib/mailer";
 import { resolveInviteBaseUrl } from "@/lib/appUrl";
+import {
+  createTokenPair,
+  dispatchInvitationEmail,
+  getBearerToken,
+  normalizeTenantPhone,
+  resolveExistingTenantByEmail,
+} from "@/lib/invitations";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
@@ -11,6 +16,7 @@ const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 type InviteBody = {
   propertyId?: string;
   tenantEmail?: string;
+  tenantPhone?: string;
   unitLabel?: string;
 };
 
@@ -18,146 +24,6 @@ type InviteRepairBody = {
   invitationId?: string;
   action?: "resend" | "force_relink";
 };
-
-type ExistingTenantIdentity = {
-  id: string;
-  role: string;
-  email: string | null;
-};
-
-type InviteEmailPayload = {
-  tenantEmail: string;
-  redirectTo: string;
-  propertyTitle?: string | null;
-  unitLabel?: string | null;
-  expiresAtIso?: string;
-  isResend?: boolean;
-};
-
-function createTokenPair() {
-  const rawToken = crypto.randomBytes(24).toString("hex");
-  const tokenHash = crypto.createHash("sha256").update(rawToken).digest("hex");
-  return { rawToken, tokenHash };
-}
-
-function getBearerToken(request: NextRequest) {
-  const authHeader = request.headers.get("authorization") || "";
-  if (!authHeader.toLowerCase().startsWith("bearer ")) {
-    return null;
-  }
-  return authHeader.slice(7);
-}
-
-async function resolveExistingTenantByEmail(tenantEmail: string) {
-  const { data: existingProfile } = await supabaseAdmin
-    .from("profiles")
-    .select("id, role, email")
-    .ilike("email", tenantEmail)
-    .maybeSingle();
-
-  let existingTenant: ExistingTenantIdentity | null =
-    (existingProfile as ExistingTenantIdentity | null) ?? null;
-
-  if (!existingTenant) {
-    const { data: listedUsers, error: listUsersError } =
-      await supabaseAdmin.auth.admin.listUsers({
-        page: 1,
-        perPage: 200,
-      });
-
-    if (listUsersError) {
-      throw new Error(listUsersError.message);
-    }
-
-    const matchedAuthUser =
-      listedUsers?.users?.find(
-        (candidate) => candidate.email?.toLowerCase() === tenantEmail
-      ) ?? null;
-
-    if (matchedAuthUser) {
-      const metadataRole =
-        typeof matchedAuthUser.user_metadata?.role === "string"
-          ? matchedAuthUser.user_metadata.role
-          : "tenant";
-
-      existingTenant = {
-        id: matchedAuthUser.id,
-        role: metadataRole,
-        email: matchedAuthUser.email ?? tenantEmail,
-      };
-    }
-  }
-
-  return existingTenant;
-}
-
-async function dispatchInvitationEmail(payload: InviteEmailPayload) {
-  const providerMode = (process.env.EMAIL_PROVIDER_MODE || "nodemailer").toLowerCase();
-
-  if (providerMode === "supabase") {
-    const { error } = await supabaseAdmin.auth.admin.inviteUserByEmail(
-      payload.tenantEmail,
-      {
-        redirectTo: payload.redirectTo,
-        data: {
-          role: "tenant",
-        },
-      }
-    );
-
-    return {
-      error,
-      providerMode,
-    };
-  }
-
-  const { data, error: linkError } = await supabaseAdmin.auth.admin.generateLink({
-    type: "invite",
-    email: payload.tenantEmail,
-    options: {
-      redirectTo: payload.redirectTo,
-      data: {
-        role: "tenant",
-      },
-    },
-  });
-
-  if (linkError) {
-    return {
-      error: linkError,
-      providerMode,
-    };
-  }
-
-  const actionLink = data.properties?.action_link;
-  if (!actionLink) {
-    return {
-      error: new Error("Supabase did not return an auth action link"),
-      providerMode,
-    };
-  }
-
-  try {
-    await sendTenantInviteEmail({
-      to: payload.tenantEmail,
-      inviteLink: actionLink,
-      propertyTitle: payload.propertyTitle,
-      unitLabel: payload.unitLabel,
-      expiresAtIso: payload.expiresAtIso,
-      isResend: payload.isResend,
-    });
-
-    return {
-      error: null,
-      providerMode,
-    };
-  } catch (error) {
-    return {
-      error: error instanceof Error ? error : new Error("Failed to send invitation email"),
-      providerMode,
-    };
-  }
-}
 
 export async function POST(request: NextRequest) {
   try {
@@ -200,6 +66,13 @@ export async function POST(request: NextRequest) {
         { error: "propertyId and tenantEmail are required" },
         { status: 400 }
       );
+    }
+
+    const { phone: tenantPhone, error: phoneError } = normalizeTenantPhone(
+      body.tenantPhone
+    );
+    if (phoneError) {
+      return NextResponse.json({ error: phoneError }, { status: 400 });
     }
 
     const [{ data: landlordProfile }, { data: property, error: propertyError }] =
@@ -353,13 +226,14 @@ export async function POST(request: NextRequest) {
         landlord_id: user.id,
         property_id: propertyId,
         tenant_email: tenantEmail,
+        tenant_phone: tenantPhone,
         tenant_user_id: existingTenant?.id ?? null,
         unit_label: unitLabel,
         token_hash: tokenHash,
         expires_at: expiresAt,
         status: "pending",
       })
-      .select("id, status, tenant_email, property_id, unit_label, expires_at")
+      .select("id, status, tenant_email, property_id, unit_label, expires_at, share_code")
       .single();
 
     if (inviteError || !invitation) {
@@ -434,12 +308,23 @@ export async function POST(request: NextRequest) {
       isResend: false,
     });
 
+    // Everything the landlord UI needs to offer WhatsApp / SMS / copy-link sharing.
+    const share = {
+      shareCode: invitation.share_code as string,
+      propertyTitle: property.title as string,
+      unitLabel,
+      expiresAt,
+      tenantPhone,
+    };
+
     if (authInviteError) {
       return NextResponse.json(
         {
           error:
-            "Invitation was created, but email delivery failed. You can resend shortly.",
+            "Invitation was created, but email delivery failed. You can resend shortly, or share the invite link below.",
           detail: authInviteError.message,
+          invitationId: invitation.id,
+          share,
         },
         { status: 502 }
       );
@@ -447,9 +332,10 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({
       mode: "new-tenant",
-      message: "Invitation email sent successfully.",
+      message: "Invitation email sent successfully. You can also share the invite link.",
       invitationId: invitation.id,
       propertyTitle: property.title,
+      share,
     });
   } catch (error) {
     console.error("Failed to create tenant invitation", error);
@@ -680,6 +566,7 @@ export async function PATCH(request: NextRequest) {
       unitLabel: invitation.unit_label,
       expiresAtIso: expiresAt,
       isResend: true,
+      hasAccount: Boolean(existingTenant),
     });
 
     if (authInviteError) {

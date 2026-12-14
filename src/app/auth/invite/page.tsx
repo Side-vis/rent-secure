@@ -1,11 +1,27 @@
 "use client";
 
 import Link from "next/link";
-import { Suspense, useEffect, useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { supabase } from "@/lib/supabase/client";
 
-type InviteState = "idle" | "ready" | "checking" | "accepted" | "error";
+type InvitePreview = {
+  status: "pending" | "accepted" | "expired" | "revoked";
+  propertyTitle: string | null;
+  unitLabel: string | null;
+  expiresAt: string;
+  maskedEmail: string;
+  session: { email: string | null; isInvitee: boolean } | null;
+};
+
+type InviteState =
+  | "loading"
+  | "needs-sign-in"
+  | "wrong-account"
+  | "ready"
+  | "checking"
+  | "accepted"
+  | "error";
 
 export default function InviteAcceptPage() {
   return (
@@ -25,14 +41,92 @@ export default function InviteAcceptPage() {
 
 function InviteAcceptContent() {
   const searchParams = useSearchParams();
-  const token = useMemo(() => searchParams.get("token") || "", [searchParams]);
+  // Email links carry ?token=..., shared links (WhatsApp, SMS, copied) carry ?code=...
+  const inviteRef = useMemo<Record<string, string> | null>(() => {
+    const token = searchParams.get("token");
+    const code = searchParams.get("code");
+    if (token) return { token } as Record<string, string>;
+    if (code) return { code } as Record<string, string>;
+    return null;
+  }, [searchParams]);
 
-  const [state, setState] = useState<InviteState>("idle");
+  const [state, setState] = useState<InviteState>("loading");
   const [message, setMessage] = useState<string | null>(null);
-  const [hasSession, setHasSession] = useState(false);
+  const [preview, setPreview] = useState<InvitePreview | null>(null);
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [linkNotice, setLinkNotice] = useState<string | null>(null);
+
+  const loadInvite = useCallback(async () => {
+    if (!inviteRef) {
+      setState("error");
+      setMessage("Invitation link is incomplete. Ask your landlord to share it again.");
+      return;
+    }
+
+    setState("loading");
+    setMessage(null);
+
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+
+    const response = await fetch(
+      `/api/invitations/preview?${new URLSearchParams(inviteRef).toString()}`,
+      {
+        headers: session?.access_token
+          ? { Authorization: `Bearer ${session.access_token}` }
+          : undefined,
+      }
+    );
+    const payload = await response.json();
+
+    if (!response.ok) {
+      setState("error");
+      setMessage(payload.error || "Invitation not found.");
+      return;
+    }
+
+    const data = payload as InvitePreview;
+    setPreview(data);
+
+    if (data.status === "accepted") {
+      setState(data.session?.isInvitee ? "accepted" : "error");
+      setMessage(
+        data.session?.isInvitee
+          ? "You've already accepted this invitation."
+          : "This invitation has already been accepted."
+      );
+      return;
+    }
+
+    if (data.status !== "pending") {
+      setState("error");
+      setMessage(
+        data.status === "expired"
+          ? "This invitation has expired. Ask your landlord to send a new one."
+          : "This invitation is no longer active."
+      );
+      return;
+    }
+
+    if (!data.session) {
+      setState("needs-sign-in");
+      return;
+    }
+
+    if (!data.session.isInvitee) {
+      setState("wrong-account");
+      return;
+    }
+
+    setState("ready");
+  }, [inviteRef]);
+
+  useEffect(() => {
+    loadInvite();
+  }, [loadInvite]);
 
   const completeInvite = async () => {
     const {
@@ -40,13 +134,10 @@ function InviteAcceptContent() {
     } = await supabase.auth.getSession();
 
     if (!session?.access_token) {
-      setHasSession(false);
-      setState("idle");
-      setMessage("Sign in with your invited email to continue.");
+      setState("needs-sign-in");
       return;
     }
 
-    setHasSession(true);
     setState("checking");
     setMessage(null);
 
@@ -56,7 +147,7 @@ function InviteAcceptContent() {
         "Content-Type": "application/json",
         Authorization: `Bearer ${session.access_token}`,
       },
-      body: JSON.stringify({ token }),
+      body: JSON.stringify(inviteRef),
     });
 
     const payload = await response.json();
@@ -71,44 +162,39 @@ function InviteAcceptContent() {
     setMessage(payload.message || "Invitation accepted.");
   };
 
-  useEffect(() => {
-    let active = true;
+  const handleSendLink = async () => {
+    if (!inviteRef) return;
+    setIsSubmitting(true);
+    setLinkNotice(null);
 
-    const run = async () => {
-      if (!token) {
-        if (!active) {
-          return;
-        }
-        setState("error");
-        setMessage("Invitation token is missing.");
-        return;
-      }
+    try {
+      const response = await fetch("/api/invitations/send-link", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(inviteRef),
+      });
+      const payload = await response.json();
+      setLinkNotice(
+        response.ok
+          ? payload.message || "Check your email for a secure link."
+          : payload.error || "We couldn't send the link. Please try again."
+      );
+    } catch {
+      setLinkNotice("We couldn't send the link. Please try again.");
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
 
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-
-      if (!active) {
-        return;
-      }
-
-      if (!session?.access_token) {
-        setHasSession(false);
-        setState("idle");
-        return;
-      }
-
-      setHasSession(true);
-      setState("ready");
-      setMessage("Create your password first, then continue to join this rental.");
-    };
-
-    run();
-
-    return () => {
-      active = false;
-    };
-  }, [token]);
+  const handleSignOut = async () => {
+    setIsSubmitting(true);
+    try {
+      await supabase.auth.signOut();
+      await loadInvite();
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
 
   const handleCreatePasswordAndContinue = async (
     event: React.FormEvent<HTMLFormElement>
@@ -117,13 +203,11 @@ function InviteAcceptContent() {
     setMessage(null);
 
     if (password.length < 8) {
-      setState("error");
       setMessage("Password must be at least 8 characters.");
       return;
     }
 
     if (password !== confirmPassword) {
-      setState("error");
       setMessage("Password confirmation does not match.");
       return;
     }
@@ -134,9 +218,7 @@ function InviteAcceptContent() {
       const { error } = await supabase.auth.updateUser({ password });
 
       if (error) {
-        setState("error");
         setMessage(error.message);
-        setIsSubmitting(false);
         return;
       }
 
@@ -156,6 +238,14 @@ function InviteAcceptContent() {
     }
   };
 
+  const expiryText = preview
+    ? new Date(preview.expiresAt).toLocaleDateString(undefined, {
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+      })
+    : null;
+
   return (
     <div className="min-h-screen bg-slate-950 px-6 py-16 text-slate-100">
       <div className="mx-auto w-full max-w-xl rounded-3xl border border-slate-900 bg-slate-900/40 p-8">
@@ -164,11 +254,72 @@ function InviteAcceptContent() {
         </p>
         <h1 className="mt-2 text-3xl font-semibold text-white">Join rental</h1>
 
+        {preview && state !== "error" ? (
+          <div className="mt-5 rounded-2xl border border-slate-800 bg-slate-950/50 px-4 py-4 text-sm">
+            <p className="font-semibold text-slate-100">
+              {preview.propertyTitle || "Rental property"}
+            </p>
+            <p className="mt-1 text-slate-300">
+              {preview.unitLabel ? `Unit ${preview.unitLabel}` : "Unit assigned by landlord"}
+            </p>
+            <p className="mt-2 text-xs text-slate-400">
+              Invited email: {preview.maskedEmail}
+              {preview.status === "pending" && expiryText
+                ? ` • Expires ${expiryText}`
+                : ""}
+            </p>
+          </div>
+        ) : null}
+
+        {state === "loading" ? (
+          <p className="mt-4 text-sm text-slate-300">Loading invitation...</p>
+        ) : null}
+
         {state === "checking" ? (
           <p className="mt-4 text-sm text-slate-300">Finalizing your invite...</p>
         ) : null}
 
-        {state === "ready" && hasSession ? (
+        {state === "needs-sign-in" ? (
+          <div className="mt-5 grid gap-4">
+            <p className="text-sm text-slate-300">
+              To accept, confirm it&apos;s you: we&apos;ll email a secure link to the
+              invited address. Open it, set your password, and you&apos;re in.
+            </p>
+            <button
+              type="button"
+              onClick={handleSendLink}
+              disabled={isSubmitting}
+              className="rounded-2xl bg-slate-100 px-4 py-3 text-sm font-semibold text-slate-950 transition hover:bg-white disabled:cursor-not-allowed disabled:opacity-70"
+            >
+              {isSubmitting ? "Sending..." : "Email me my secure link"}
+            </button>
+            {linkNotice ? (
+              <p className="rounded-2xl border border-cyan-500/40 bg-cyan-500/10 px-4 py-3 text-sm text-cyan-100">
+                {linkNotice}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+
+        {state === "wrong-account" ? (
+          <div className="mt-5 grid gap-4">
+            <p className="rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-100">
+              You&apos;re signed in as {preview?.session?.email || "another account"}, but
+              this invitation is for {preview?.maskedEmail}. Sign out to continue as the
+              invited tenant.
+            </p>
+            <button
+              type="button"
+              onClick={handleSignOut}
+              disabled={isSubmitting}
+              className="rounded-2xl border border-slate-700 px-4 py-3 text-xs font-semibold uppercase tracking-[0.2em] text-slate-200 transition hover:border-slate-500 disabled:cursor-not-allowed disabled:opacity-70"
+            >
+              {isSubmitting ? "Signing out..." : "Sign out"}
+            </button>
+          </div>
+        ) : null}
+
+        {state === "ready" ? (
           <form onSubmit={handleCreatePasswordAndContinue} className="mt-5 grid gap-4">
             <div className="rounded-2xl border border-cyan-500/40 bg-cyan-500/10 px-4 py-3 text-sm text-cyan-100">
               Create your password first to secure your tenant account.
@@ -199,6 +350,12 @@ function InviteAcceptContent() {
                 className="rounded-2xl border border-slate-800 bg-slate-950 px-4 py-3 text-slate-100 outline-none ring-slate-600 focus:ring"
               />
             </label>
+
+            {message ? (
+              <p className="rounded-2xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-100">
+                {message}
+              </p>
+            ) : null}
 
             <button
               type="submit"
@@ -231,14 +388,6 @@ function InviteAcceptContent() {
           </div>
         ) : null}
 
-        {!hasSession && token ? (
-          <div className="mt-5 rounded-2xl border border-slate-800 bg-slate-950/50 px-4 py-4 text-sm text-slate-300">
-            Open the invitation email and follow the secure link to create your
-            password first. After that, sign in with the same invited email and
-            return to this page to complete unit assignment.
-          </div>
-        ) : null}
-
         <div className="mt-6 flex flex-wrap gap-3">
           <Link
             href="/auth"
@@ -254,15 +403,7 @@ function InviteAcceptContent() {
             >
               Open Tenant Dashboard
             </Link>
-          ) : (
-            <button
-              type="button"
-              disabled
-              className="rounded-2xl border border-slate-700 px-4 py-3 text-xs font-semibold uppercase tracking-[0.2em] text-slate-500"
-            >
-              Complete invite first
-            </button>
-          )}
+          ) : null}
         </div>
       </div>
     </div>
