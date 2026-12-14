@@ -225,11 +225,290 @@ function formatMoney(value: number, currency: string) {
   }
 }
 
+function formatCycleRange(cycle: LeaseCycle) {
+  const options: Intl.DateTimeFormatOptions = {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
+  };
+  return `${cycle.start.toLocaleDateString(undefined, options)} – ${cycle.end.toLocaleDateString(undefined, options)}`;
+}
+
 function getCurrentCycleIndex(cycles: LeaseCycle[], nowDate: Date) {
   const found = cycles.findIndex(
     (cycle) => nowDate.getTime() >= cycle.start.getTime() && nowDate.getTime() <= cycle.end.getTime()
   );
   return found >= 0 ? found : Math.max(0, cycles.length - 1);
+}
+
+function buildTimelineMonths(
+  billingMonths: BillingMonth[],
+  tenancyAllocations: PaymentAllocationItem[],
+  tenancyPayments: PaymentItem[],
+  expectedMonthlyAmount: number | null,
+  nowDate: Date
+): TimelineMonth[] {
+  if (billingMonths.length === 0) {
+    return [];
+  }
+
+  const monthPaidMap = new Map<string, number>();
+  const monthContributionMap = new Map<string, MonthContribution[]>();
+  const cycleMonthLookup = new Map(
+    billingMonths.map((month) => [monthValueFromDate(month.start), month])
+  );
+
+  const approvedAllocations = tenancyAllocations.filter(
+    (item) => item.rent_payments?.[0]?.status === "approved"
+  );
+
+  for (const allocation of approvedAllocations) {
+    const matchedMonth = cycleMonthLookup.get(allocation.lease_month_key);
+    if (!matchedMonth) {
+      continue;
+    }
+
+    const splitAmount = Number(allocation.allocated_amount);
+    if (!Number.isFinite(splitAmount) || splitAmount <= 0) {
+      continue;
+    }
+
+    monthPaidMap.set(matchedMonth.key, (monthPaidMap.get(matchedMonth.key) ?? 0) + splitAmount);
+    monthContributionMap.set(matchedMonth.key, [
+      ...(monthContributionMap.get(matchedMonth.key) ?? []),
+      {
+        paymentId: allocation.payment_id,
+        referenceCode: allocation.rent_payments?.[0]?.reference_code ?? "Payment",
+        splitAmount,
+      },
+    ]);
+  }
+
+  const approvedAllocationPaymentIds = new Set(
+    approvedAllocations.map((item) => item.payment_id)
+  );
+  const approvedPayments = tenancyPayments.filter(
+    (item) => item.status === "approved" && !approvedAllocationPaymentIds.has(item.id)
+  );
+
+  for (const payment of approvedPayments) {
+    const paymentStart = parseIsoDate(payment.payment_period_start);
+    const paymentEnd = parseIsoDate(payment.payment_period_end);
+    const amountValue = Number(payment.amount);
+
+    if (!paymentStart || !paymentEnd || !Number.isFinite(amountValue) || amountValue <= 0) {
+      continue;
+    }
+
+    const overlappingMonths = billingMonths.filter((month) =>
+      rangesOverlap(paymentStart, paymentEnd, month.start, month.end)
+    );
+
+    if (overlappingMonths.length === 0) {
+      continue;
+    }
+
+    const allocationsPerMonth = allocateMonthAmounts(
+      amountValue,
+      overlappingMonths.length,
+      expectedMonthlyAmount
+    );
+
+    for (let index = 0; index < overlappingMonths.length; index += 1) {
+      const month = overlappingMonths[index];
+      const splitAmount = allocationsPerMonth[index] ?? 0;
+      monthPaidMap.set(month.key, (monthPaidMap.get(month.key) ?? 0) + splitAmount);
+      monthContributionMap.set(month.key, [
+        ...(monthContributionMap.get(month.key) ?? []),
+        {
+          paymentId: payment.id,
+          referenceCode: payment.reference_code,
+          splitAmount,
+        },
+      ]);
+    }
+  }
+
+  return billingMonths.map((month) => {
+    const paidAmount = monthPaidMap.get(month.key) ?? 0;
+    const isCovered = month.end.getTime() <= nowDate.getTime();
+    let status: TimelineStatus = "not_covered";
+
+    if (expectedMonthlyAmount == null) {
+      if (paidAmount > 0) {
+        status = "partial";
+      } else if (isCovered) {
+        status = "unpaid";
+      }
+    } else if (paidAmount >= expectedMonthlyAmount - 0.01) {
+      status = "paid";
+    } else if (paidAmount > 0) {
+      status = "partial";
+    } else if (isCovered) {
+      status = "unpaid";
+    }
+
+    return {
+      ...month,
+      paidAmount,
+      expectedAmount: expectedMonthlyAmount,
+      status,
+      contributions: monthContributionMap.get(month.key) ?? [],
+    };
+  });
+}
+
+type RhythmTone = "good" | "warn" | "bad" | "neutral";
+
+type RentRhythm =
+  | { kind: "no-lease" }
+  | { kind: "no-rent-amount"; approvedTotal: number; awaitingApproval: number }
+  | {
+      kind: "ready";
+      tone: RhythmTone;
+      headline: string;
+      detail: string;
+      /** Share of months due so far that are fully paid, or null when nothing is due yet. */
+      duePaidPercent: number | null;
+      outstanding: number;
+      nextDue: { date: Date; amount: number; overdue: boolean } | null;
+      paidThrough: Date | null;
+      cycleCoveredPercent: number;
+      awaitingApproval: number;
+    };
+
+/**
+ * Summarises real, approved rent payments across every lease cycle up to now.
+ * A month counts as due once its billing window has ended (the timeline’s due date).
+ */
+function computeRentRhythm(params: {
+  leaseCycles: LeaseCycle[];
+  currentCycleIndex: number;
+  tenancyAllocations: PaymentAllocationItem[];
+  tenancyPayments: PaymentItem[];
+  expectedMonthlyAmount: number | null;
+  nowDate: Date;
+}): RentRhythm {
+  const {
+    leaseCycles,
+    currentCycleIndex,
+    tenancyAllocations,
+    tenancyPayments,
+    expectedMonthlyAmount,
+    nowDate,
+  } = params;
+
+  if (leaseCycles.length === 0) {
+    return { kind: "no-lease" };
+  }
+
+  const awaitingApproval = tenancyPayments.filter((item) => item.status === "submitted").length;
+
+  const monthsByCycle = leaseCycles
+    .slice(0, currentCycleIndex + 1)
+    .map((cycle) =>
+      buildTimelineMonths(
+        buildBillingMonths(cycle.start),
+        tenancyAllocations,
+        tenancyPayments,
+        expectedMonthlyAmount,
+        nowDate
+      )
+    );
+  const allMonths = monthsByCycle.flat();
+
+  if (expectedMonthlyAmount == null) {
+    return {
+      kind: "no-rent-amount",
+      approvedTotal: allMonths.reduce((total, month) => total + month.paidAmount, 0),
+      awaitingApproval,
+    };
+  }
+
+  const tolerance = 0.01;
+  const isFullyPaid = (month: TimelineMonth) =>
+    month.paidAmount >= expectedMonthlyAmount - tolerance;
+
+  const dueMonths = allMonths.filter((month) => month.end.getTime() <= nowDate.getTime());
+  const paidDueMonths = dueMonths.filter(isFullyPaid).length;
+  const shortDueMonths = dueMonths.length - paidDueMonths;
+  const outstanding = dueMonths.reduce(
+    (total, month) => total + Math.max(0, expectedMonthlyAmount - month.paidAmount),
+    0
+  );
+
+  const firstUnpaid = allMonths.find((month) => !isFullyPaid(month)) ?? null;
+  const nextDue = firstUnpaid
+    ? {
+        date: firstUnpaid.end,
+        amount: expectedMonthlyAmount - firstUnpaid.paidAmount,
+        overdue: firstUnpaid.end.getTime() < nowDate.getTime(),
+      }
+    : null;
+
+  let paidThrough: Date | null = null;
+  for (const month of allMonths) {
+    if (!isFullyPaid(month)) break;
+    paidThrough = month.end;
+  }
+
+  const currentCycleMonths = monthsByCycle[monthsByCycle.length - 1] ?? [];
+  const cyclePaid = currentCycleMonths.reduce(
+    (total, month) => total + Math.min(month.paidAmount, expectedMonthlyAmount),
+    0
+  );
+  const cycleCoveredPercent = Math.round(
+    (cyclePaid / (expectedMonthlyAmount * Math.max(1, currentCycleMonths.length))) * 100
+  );
+
+  const duePaidPercent =
+    dueMonths.length === 0 ? null : Math.round((paidDueMonths / dueMonths.length) * 100);
+
+  const paidAhead =
+    paidThrough != null && paidThrough.getTime() > nowDate.getTime() && outstanding <= tolerance;
+
+  let tone: RhythmTone;
+  let headline: string;
+  let detail: string;
+
+  if (outstanding > tolerance) {
+    const partOnly = dueMonths.every(
+      (month) => isFullyPaid(month) || month.paidAmount > 0
+    );
+    tone = partOnly ? "warn" : "bad";
+    headline = partOnly ? "Partly paid" : "Behind";
+    detail = `${shortDueMonths} due month${shortDueMonths === 1 ? "" : "s"} not fully paid.`;
+  } else if (paidAhead) {
+    tone = "good";
+    headline = "Paid ahead";
+    detail = "Rent is covered beyond the current month.";
+  } else if (dueMonths.length === 0) {
+    tone = "neutral";
+    headline = "Not due yet";
+    detail = "Your first rent due date hasn’t passed yet.";
+  } else {
+    tone = "good";
+    headline = "On track";
+    detail = "All rent due so far is paid.";
+  }
+
+  if (awaitingApproval > 0 && outstanding > tolerance) {
+    detail += ` ${awaitingApproval} payment${awaitingApproval === 1 ? " is" : "s are"} awaiting landlord approval.`;
+  }
+
+  return {
+    kind: "ready",
+    tone,
+    headline,
+    detail,
+    duePaidPercent,
+    outstanding,
+    nextDue,
+    paidThrough,
+    cycleCoveredPercent: Math.max(0, Math.min(100, cycleCoveredPercent)),
+    awaitingApproval,
+  };
 }
 
 export default function TenantDashboardPage() {
@@ -450,123 +729,32 @@ export default function TenantDashboardPage() {
     return buildBillingMonths(selectedCycle.start);
   }, [selectedCycle]);
 
-  const timelineMonths = useMemo(() => {
-    if (!selectedCycle || billingMonths.length === 0) {
-      return [] as TimelineMonth[];
-    }
+  const timelineMonths = useMemo(
+    () =>
+      selectedCycle
+        ? buildTimelineMonths(
+            billingMonths,
+            tenancyAllocations,
+            tenancyPayments,
+            expectedMonthlyAmount,
+            nowDate
+          )
+        : ([] as TimelineMonth[]),
+    [billingMonths, expectedMonthlyAmount, nowDate, selectedCycle, tenancyAllocations, tenancyPayments]
+  );
 
-    const monthPaidMap = new Map<string, number>();
-    const monthContributionMap = new Map<string, MonthContribution[]>();
-    const cycleMonthLookup = new Map(
-      billingMonths.map((month) => [monthValueFromDate(month.start), month])
-    );
-
-    const approvedAllocations = tenancyAllocations.filter(
-      (item) => item.rent_payments?.[0]?.status === "approved"
-    );
-
-    for (const allocation of approvedAllocations) {
-      const matchedMonth = cycleMonthLookup.get(allocation.lease_month_key);
-      if (!matchedMonth) {
-        continue;
-      }
-
-      const splitAmount = Number(allocation.allocated_amount);
-      if (!Number.isFinite(splitAmount) || splitAmount <= 0) {
-        continue;
-      }
-
-      monthPaidMap.set(matchedMonth.key, (monthPaidMap.get(matchedMonth.key) ?? 0) + splitAmount);
-      monthContributionMap.set(matchedMonth.key, [
-        ...(monthContributionMap.get(matchedMonth.key) ?? []),
-        {
-          paymentId: allocation.payment_id,
-          referenceCode: allocation.rent_payments?.[0]?.reference_code ?? "Payment",
-          splitAmount,
-        },
-      ]);
-    }
-
-    const approvedAllocationPaymentIds = new Set(
-      approvedAllocations.map((item) => item.payment_id)
-    );
-    const approvedPayments = tenancyPayments.filter(
-      (item) => item.status === "approved" && !approvedAllocationPaymentIds.has(item.id)
-    );
-
-    for (const payment of approvedPayments) {
-      const paymentStart = parseIsoDate(payment.payment_period_start);
-      const paymentEnd = parseIsoDate(payment.payment_period_end);
-      const amountValue = Number(payment.amount);
-
-      if (!paymentStart || !paymentEnd || !Number.isFinite(amountValue) || amountValue <= 0) {
-        continue;
-      }
-
-      const overlappingMonths = billingMonths.filter((month) =>
-        rangesOverlap(paymentStart, paymentEnd, month.start, month.end)
-      );
-
-      if (overlappingMonths.length === 0) {
-        continue;
-      }
-
-      const allocationsPerMonth = allocateMonthAmounts(
-        amountValue,
-        overlappingMonths.length,
-        expectedMonthlyAmount
-      );
-
-      for (let index = 0; index < overlappingMonths.length; index += 1) {
-        const month = overlappingMonths[index];
-        const splitAmount = allocationsPerMonth[index] ?? 0;
-        monthPaidMap.set(month.key, (monthPaidMap.get(month.key) ?? 0) + splitAmount);
-        monthContributionMap.set(month.key, [
-          ...(monthContributionMap.get(month.key) ?? []),
-          {
-            paymentId: payment.id,
-            referenceCode: payment.reference_code,
-            splitAmount,
-          },
-        ]);
-      }
-    }
-
-    return billingMonths.map((month) => {
-      const paidAmount = monthPaidMap.get(month.key) ?? 0;
-      const isCovered = month.end.getTime() <= nowDate.getTime();
-      let status: TimelineStatus = "not_covered";
-
-      if (expectedMonthlyAmount == null) {
-        if (paidAmount > 0) {
-          status = "partial";
-        } else if (isCovered) {
-          status = "unpaid";
-        }
-      } else if (paidAmount >= expectedMonthlyAmount - 0.01) {
-        status = "paid";
-      } else if (paidAmount > 0) {
-        status = "partial";
-      } else if (isCovered) {
-        status = "unpaid";
-      }
-
-      return {
-        ...month,
-        paidAmount,
-        expectedAmount: expectedMonthlyAmount,
-        status,
-        contributions: monthContributionMap.get(month.key) ?? [],
-      };
-    });
-  }, [
-    billingMonths,
-    expectedMonthlyAmount,
-    nowDate,
-    selectedCycle,
-    tenancyAllocations,
-    tenancyPayments,
-  ]);
+  const rentRhythm = useMemo(
+    () =>
+      computeRentRhythm({
+        leaseCycles,
+        currentCycleIndex: getCurrentCycleIndex(leaseCycles, nowDate),
+        tenancyAllocations,
+        tenancyPayments,
+        expectedMonthlyAmount,
+        nowDate,
+      }),
+    [expectedMonthlyAmount, leaseCycles, nowDate, tenancyAllocations, tenancyPayments]
+  );
 
   const timelineCurrency = primaryTenancy?.properties?.currency || "USD";
   const pinnedMonth = useMemo(
@@ -601,8 +789,12 @@ export default function TenantDashboardPage() {
                 "Assignments and rent details will appear here once active."}
             </p>
 
-            <div className="mt-6 grid max-w-xl gap-3 sm:grid-cols-3">
-              <MetricTile label="Rent" value={monthlyRentLabel} />
+            <div className="mt-6 grid max-w-xl grid-cols-2 gap-3 sm:grid-cols-3">
+              <MetricTile
+                label="Rent"
+                value={monthlyRentLabel}
+                className="col-span-2 sm:col-span-1"
+              />
               <MetricTile
                 label="Active homes"
                 value={`${tenancies.filter((t) => t.status === "active").length}`}
@@ -615,31 +807,40 @@ export default function TenantDashboardPage() {
             <p className="text-xs uppercase tracking-[0.2em] text-slate-500">
               Rent Rhythm
             </p>
-            <div className="mt-4 flex items-center gap-3 sm:gap-4">
-              <Ring value={82} />
-              <div>
-                <p className="text-lg font-semibold text-white">Stable</p>
-                <p className="text-xs text-slate-400">
-                  On-time trend is building.
-                </p>
-              </div>
-            </div>
-            <div className="mt-5 grid gap-2 text-xs text-slate-400">
-              <Bar label="Rent progress" width="82%" />
-              <Bar label="Lease health" width="74%" />
-              <Bar label="Profile complete" width="68%" />
-            </div>
+            <RentRhythmSummary rhythm={rentRhythm} currency={timelineCurrency} />
           </div>
         </div>
       </section>
 
-      <section className="grid gap-3 sm:gap-4 lg:grid-cols-3">
+      <nav aria-label="Quick actions" className="grid grid-cols-3 gap-2 lg:hidden">
+        <Link
+          href="/dashboards/tenant/payments"
+          className="rounded-2xl bg-slate-100 px-2 py-3 text-center text-sm font-semibold text-slate-950 transition hover:bg-white"
+        >
+          Pay rent
+        </Link>
+        <Link
+          href="/dashboards/tenant/maintenance"
+          className="rounded-2xl border border-slate-800 bg-slate-950/40 px-2 py-3 text-center text-sm text-slate-200 transition hover:border-slate-600"
+        >
+          Maintenance
+        </Link>
+        <Link
+          href="/dashboards/profile"
+          className="rounded-2xl border border-slate-800 bg-slate-950/40 px-2 py-3 text-center text-sm text-slate-200 transition hover:border-slate-600"
+        >
+          Profile
+        </Link>
+      </nav>
+
+      <section className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-3">
         <InfoCard
           title="Assigned Unit"
           value={primaryTenancy?.unit_label || "Not set"}
           sub={primaryTenancy?.properties?.city || "Waiting assignment"}
         />
         <InfoCard
+          className="order-last col-span-2 lg:order-none lg:col-span-1"
           title="Landlord"
           value={
             primaryTenancy?.landlord_profile?.full_name ||
@@ -674,14 +875,13 @@ export default function TenantDashboardPage() {
                 type="button"
                 onClick={() => setSelectedCycleIndex((value) => Math.max(0, value - 1))}
                 disabled={selectedCycleIndex <= 0}
-                className="rounded-xl border border-slate-700 px-2 py-1 text-[11px] text-slate-200 transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40 sm:text-xs"
+                className="rounded-xl border border-slate-700 px-3 py-2 text-xs text-slate-200 transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40 sm:px-2 sm:py-1"
+                aria-label="Previous lease cycle"
               >
-                Previous
+                Prev
               </button>
-              <span className="px-1 text-[10px] uppercase tracking-[0.12em] text-slate-300 sm:px-2 sm:text-xs sm:tracking-[0.15em]">
-                {selectedCycle
-                  ? `${selectedCycle.start.toLocaleDateString()} - ${selectedCycle.end.toLocaleDateString()}`
-                  : "No cycle"}
+              <span className="px-1 text-center text-[11px] text-slate-300 sm:px-2 sm:text-xs">
+                {selectedCycle ? formatCycleRange(selectedCycle) : "No cycle"}
               </span>
               <button
                 type="button"
@@ -689,7 +889,8 @@ export default function TenantDashboardPage() {
                   setSelectedCycleIndex((value) => Math.min(leaseCycles.length - 1, value + 1))
                 }
                 disabled={selectedCycleIndex >= leaseCycles.length - 1}
-                className="rounded-xl border border-slate-700 px-2 py-1 text-[11px] text-slate-200 transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40 sm:text-xs"
+                className="rounded-xl border border-slate-700 px-3 py-2 text-xs text-slate-200 transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40 sm:px-2 sm:py-1"
+                aria-label="Next lease cycle"
               >
                 Next
               </button>
@@ -752,8 +953,9 @@ export default function TenantDashboardPage() {
               </span>
             </div>
 
-            <div className="no-scrollbar mt-4 overflow-x-auto overflow-y-visible pb-2" onClick={() => setPinnedMonthKey(null)}>
-              <div className="flex min-w-180 gap-2 sm:min-w-230">
+            <p className="mt-4 text-[11px] text-slate-500">Tap a month for payment details.</p>
+            <div className="mt-2" onClick={() => setPinnedMonthKey(null)}>
+              <div className="grid grid-cols-4 gap-x-2 gap-y-4 sm:grid-cols-6 lg:grid-cols-12">
                 {timelineMonths.map((month) => {
                   const segmentClass =
                     month.status === "paid"
@@ -765,20 +967,22 @@ export default function TenantDashboardPage() {
                           : "border-slate-700 bg-slate-800/70";
 
                   return (
-                    <div key={month.key} className="min-w-18 flex-1">
-                      <p className="text-center text-[11px] uppercase tracking-[0.18em] text-slate-400">
+                    <div key={month.key} className="min-w-0">
+                      <p className="text-center text-[11px] uppercase tracking-[0.12em] text-slate-400 sm:tracking-[0.18em]">
                         {month.label}
                       </p>
                       <button
                         type="button"
-                        className={`relative mt-2 h-8 w-full rounded-xl border ${segmentClass}`}
+                        className={`relative mt-2 h-9 w-full rounded-xl border ${segmentClass} ${
+                          pinnedMonthKey === month.key ? "ring-2 ring-slate-200/70" : ""
+                        }`}
                         onClick={(event) => {
                           event.stopPropagation();
                           setPinnedMonthKey((current) => (current === month.key ? null : month.key));
                         }}
                         aria-label={`${month.label} payment details`}
                       >
-                        <span className="absolute -right-px top-0 h-8 w-px bg-slate-200/70" />
+                        <span className="absolute -right-px top-0 h-9 w-px bg-slate-200/70" />
                       </button>
                       <p className="mt-2 text-center text-[11px] text-slate-300">
                         {month.end.toLocaleDateString(undefined, { day: "2-digit", month: "short" })}
@@ -865,7 +1069,7 @@ export default function TenantDashboardPage() {
             metadata is not available yet.
           </p>
         ) : (
-          <div className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+          <div className="mt-4 grid grid-cols-2 gap-3 xl:grid-cols-4">
             <InfoCard
               title="Room Type"
               value={assignedUnit.unit_type.replace("_", " ")}
@@ -968,7 +1172,7 @@ export default function TenantDashboardPage() {
             )}
           </div>
 
-          <div className="rounded-3xl border border-slate-900 bg-slate-900/40 p-4 sm:p-6">
+          <div className="hidden rounded-3xl border border-slate-900 bg-slate-900/40 p-4 sm:p-6 lg:block">
             <h2 className="text-lg font-semibold text-white">Quick actions</h2>
             <div className="mt-3 grid gap-2 text-sm">
               <Link
@@ -1000,11 +1204,19 @@ export default function TenantDashboardPage() {
   );
 }
 
-function MetricTile({ label, value }: { label: string; value: string }) {
+function MetricTile({
+  label,
+  value,
+  className = "",
+}: {
+  label: string;
+  value: string;
+  className?: string;
+}) {
   return (
-    <div className="rounded-2xl border border-slate-800 bg-slate-950/60 px-3 py-3 sm:px-4">
+    <div className={`min-w-0 rounded-2xl border border-slate-800 bg-slate-950/60 px-3 py-3 sm:px-4 ${className}`}>
       <p className="text-[11px] uppercase tracking-[0.2em] text-slate-500">{label}</p>
-      <p className="mt-2 text-lg font-semibold text-white sm:text-xl">{value}</p>
+      <p className="mt-2 text-lg font-semibold break-words text-white sm:text-xl">{value}</p>
     </div>
   );
 }
@@ -1013,45 +1225,151 @@ function InfoCard({
   title,
   value,
   sub,
+  className = "",
 }: {
   title: string;
   value: string;
   sub: string;
+  className?: string;
 }) {
   return (
-    <div className="rounded-3xl border border-slate-900 bg-slate-900/40 p-4 sm:p-5">
-      <p className="text-xs uppercase tracking-[0.2em] text-slate-500">{title}</p>
-      <p className="mt-2 text-lg font-semibold text-white">{value}</p>
-      <p className="mt-1 text-xs text-slate-400">{sub}</p>
+    <div className={`min-w-0 rounded-3xl border border-slate-900 bg-slate-900/40 p-4 sm:p-5 ${className}`}>
+      <p className="text-[11px] uppercase tracking-[0.2em] text-slate-500 sm:text-xs">{title}</p>
+      <p className="mt-2 text-base font-semibold break-words text-white sm:text-lg">{value}</p>
+      <p className="mt-1 text-xs break-words text-slate-400">{sub}</p>
     </div>
   );
 }
 
-function Ring({ value }: { value: number }) {
-  const degrees = Math.max(0, Math.min(360, Math.round((value / 100) * 360)));
+const toneColors: Record<RhythmTone, { ring: string; text: string }> = {
+  good: { ring: "#34d399", text: "text-emerald-200" },
+  warn: { ring: "#fbbf24", text: "text-amber-200" },
+  bad: { ring: "#fb7185", text: "text-rose-200" },
+  neutral: { ring: "#22d3ee", text: "text-white" },
+};
+
+function formatDueDate(date: Date) {
+  return date.toLocaleDateString(undefined, {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+}
+
+function RentRhythmSummary({ rhythm, currency }: { rhythm: RentRhythm; currency: string }) {
+  if (rhythm.kind === "no-lease") {
+    return (
+      <p className="mt-4 text-sm text-slate-400">
+        Your rent status will appear here once your tenancy has a start date.
+      </p>
+    );
+  }
+
+  if (rhythm.kind === "no-rent-amount") {
+    return (
+      <div className="mt-4 grid gap-2 text-sm">
+        <p className="font-semibold text-white">Rent amount not set</p>
+        <p className="text-xs text-slate-400">
+          Ask your landlord to set the monthly rent so we can track what&apos;s due.
+        </p>
+        <RhythmRow label="Approved payments" value={formatMoney(rhythm.approvedTotal, currency)} />
+        {rhythm.awaitingApproval > 0 ? (
+          <RhythmRow label="Awaiting approval" value={`${rhythm.awaitingApproval}`} />
+        ) : null}
+      </div>
+    );
+  }
+
+  const colors = toneColors[rhythm.tone];
+
   return (
-    <div className="relative h-16 w-16 sm:h-20 sm:w-20">
+    <>
+      <div className="mt-4 flex items-center gap-3 sm:gap-4">
+        <Ring value={rhythm.duePaidPercent} color={colors.ring} />
+        <div className="min-w-0">
+          <p className={`text-lg font-semibold ${colors.text}`}>{rhythm.headline}</p>
+          <p className="text-xs text-slate-400">{rhythm.detail}</p>
+        </div>
+      </div>
+
+      <dl className="mt-4 grid gap-2 text-xs">
+        {rhythm.outstanding > 0.01 ? (
+          <RhythmRow
+            label="Outstanding"
+            value={formatMoney(rhythm.outstanding, currency)}
+            valueClassName="text-rose-200"
+          />
+        ) : null}
+        {rhythm.nextDue ? (
+          <RhythmRow
+            label={rhythm.nextDue.overdue ? "Overdue since" : "Next due"}
+            value={`${formatDueDate(rhythm.nextDue.date)} · ${formatMoney(rhythm.nextDue.amount, currency)}`}
+            valueClassName={rhythm.nextDue.overdue ? "text-rose-200" : undefined}
+          />
+        ) : null}
+        {rhythm.paidThrough ? (
+          <RhythmRow label="Paid through" value={formatDueDate(rhythm.paidThrough)} />
+        ) : null}
+        {rhythm.awaitingApproval > 0 ? (
+          <RhythmRow
+            label="Awaiting approval"
+            value={`${rhythm.awaitingApproval} payment${rhythm.awaitingApproval === 1 ? "" : "s"}`}
+          />
+        ) : null}
+      </dl>
+
+      <div className="mt-4 text-xs text-slate-400">
+        <div className="flex items-center justify-between">
+          <span>This lease year paid</span>
+          <span>{rhythm.cycleCoveredPercent}%</span>
+        </div>
+        <div className="mt-1 h-1.5 rounded-full bg-slate-800">
+          <div
+            className="h-full rounded-full bg-cyan-300"
+            style={{ width: `${rhythm.cycleCoveredPercent}%` }}
+          />
+        </div>
+      </div>
+    </>
+  );
+}
+
+function RhythmRow({
+  label,
+  value,
+  valueClassName,
+}: {
+  label: string;
+  value: string;
+  valueClassName?: string;
+}) {
+  return (
+    <div className="flex items-baseline justify-between gap-3">
+      <dt className="text-slate-400">{label}</dt>
+      <dd className={`text-right font-semibold ${valueClassName ?? "text-slate-100"}`}>{value}</dd>
+    </div>
+  );
+}
+
+function Ring({ value, color }: { value: number | null; color: string }) {
+  const degrees = value == null ? 0 : Math.max(0, Math.min(360, Math.round((value / 100) * 360)));
+  return (
+    <div
+      className="relative h-16 w-16 shrink-0 sm:h-20 sm:w-20"
+      role="img"
+      aria-label={value == null ? "No rent due yet" : `${value}% of due months fully paid`}
+    >
       <div
         className="absolute inset-0 rounded-full"
-        style={{ background: `conic-gradient(#22d3ee ${degrees}deg, #1e293b 0deg)` }}
+        style={{ background: `conic-gradient(${color} ${degrees}deg, #1e293b 0deg)` }}
       />
       <div className="absolute inset-1.75 rounded-full bg-slate-950" />
-      <div className="absolute inset-0 flex items-center justify-center text-xs font-semibold text-white sm:text-sm">
-        {value}%
-      </div>
-    </div>
-  );
-}
-
-function Bar({ label, width }: { label: string; width: string }) {
-  return (
-    <div>
-      <div className="flex items-center justify-between">
-        <span>{label}</span>
-        <span>{width}</span>
-      </div>
-      <div className="mt-1 h-1.5 rounded-full bg-slate-800">
-        <div className="h-full rounded-full bg-cyan-300" style={{ width }} />
+      <div className="absolute inset-0 flex flex-col items-center justify-center text-white">
+        <span className="text-xs font-semibold sm:text-sm">{value == null ? "—" : `${value}%`}</span>
+        {value == null ? null : (
+          <span className="text-[9px] uppercase tracking-widest text-slate-400">paid</span>
+        )}
       </div>
     </div>
   );

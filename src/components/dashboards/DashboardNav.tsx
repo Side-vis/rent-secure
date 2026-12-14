@@ -80,7 +80,7 @@ export default function DashboardNav() {
       return;
     }
 
-    const handleClick = (event: MouseEvent) => {
+    const handleClick = (event: PointerEvent) => {
       if (!menuRef.current) {
         return;
       }
@@ -89,8 +89,8 @@ export default function DashboardNav() {
       }
     };
 
-    window.addEventListener("mousedown", handleClick);
-    return () => window.removeEventListener("mousedown", handleClick);
+    window.addEventListener("pointerdown", handleClick);
+    return () => window.removeEventListener("pointerdown", handleClick);
   }, [menuOpen]);
 
   const handleLogout = async () => {
@@ -100,28 +100,30 @@ export default function DashboardNav() {
 
   return (
     <header className="border-b border-slate-900/60 bg-slate-950/90">
-      <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-6 py-6 md:flex-row md:items-center md:justify-between">
+      <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-3 px-4 py-3 sm:px-6 sm:py-5">
         <div>
           <p className="text-xs uppercase tracking-[0.3em] text-slate-500">
             RentSecure
           </p>
-          <h1 className="text-lg font-semibold text-slate-100">
+          <h1 className="text-base font-semibold text-slate-100 sm:text-lg">
             Dashboards
           </h1>
         </div>
-        <nav className="flex flex-wrap items-center gap-3 text-sm">
+        <nav className="flex items-center gap-2 text-sm sm:gap-3">
           <button
             type="button"
             onClick={toggleTheme}
-            className="rounded-full border border-slate-700 px-4 py-2 text-slate-200 transition hover:border-slate-500 hover:text-white"
+            className="rounded-full border border-slate-700 px-3 py-2 text-slate-200 transition hover:border-slate-500 hover:text-white sm:px-4"
+            aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
           >
-            {theme === "dark" ? "Light mode" : "Dark mode"}
+            {theme === "dark" ? "Light" : "Dark"}
+            <span className="hidden sm:inline"> mode</span>
           </button>
 
           {profile.role ? (
             <Link
               href={getDashboardRoute(profile.role)}
-              className="rounded-full border border-slate-700 px-4 py-2 text-slate-200 transition hover:border-slate-500 hover:text-white"
+              className="rounded-full border border-slate-700 px-3 py-2 text-slate-200 transition hover:border-slate-500 hover:text-white sm:px-4"
             >
               {dashboardLabel}
             </Link>
@@ -131,7 +133,9 @@ export default function DashboardNav() {
             <button
               type="button"
               onClick={() => setMenuOpen((open) => !open)}
-              className="flex items-center gap-3 rounded-full border border-slate-800 px-4 py-2 text-left text-slate-200 transition hover:border-slate-600"
+              className="flex items-center gap-3 rounded-full border border-slate-800 p-1 text-left text-slate-200 transition hover:border-slate-600 sm:px-4 sm:py-2"
+              aria-label="Account menu"
+              aria-expanded={menuOpen}
             >
               <div className="flex h-9 w-9 items-center justify-center rounded-full border border-slate-700 bg-slate-900/60 text-xs font-semibold uppercase text-slate-300">
                 {(profile.full_name ?? profile.email ?? "U").slice(0, 2)}

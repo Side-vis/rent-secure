@@ -186,6 +186,16 @@ function rangesOverlap(startA: Date, endA: Date, startB: Date, endB: Date) {
   return startA.getTime() <= endB.getTime() && endA.getTime() >= startB.getTime();
 }
 
+function formatCycleRange(cycle: LeaseCycle) {
+  const options: Intl.DateTimeFormatOptions = {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
+  };
+  return `${cycle.start.toLocaleDateString(undefined, options)} – ${cycle.end.toLocaleDateString(undefined, options)}`;
+}
+
 function getCurrentCycleIndex(cycles: LeaseCycle[], nowDate: Date) {
   const foundIndex = cycles.findIndex(
     (cycle) => nowDate.getTime() >= cycle.start.getTime() && nowDate.getTime() <= cycle.end.getTime()
@@ -841,16 +851,16 @@ export default function TenantPaymentsPage() {
   }
 
   return (
-    <section className="grid gap-6">
-      <header className="rounded-3xl border border-slate-900 bg-linear-to-br from-slate-900/70 via-slate-950/70 to-slate-900/30 p-6">
+    <section className="grid gap-4 sm:gap-6">
+      <header className="rounded-3xl border border-slate-900 bg-linear-to-br from-slate-900/70 via-slate-950/70 to-slate-900/30 p-5 sm:p-6">
         <p className="text-xs uppercase tracking-[0.3em] text-slate-400">Payments</p>
-        <h1 className="mt-2 text-3xl font-semibold text-white">Pay Rent</h1>
+        <h1 className="mt-2 text-2xl font-semibold text-white sm:text-3xl">Pay Rent</h1>
         <p className="mt-2 text-sm text-slate-300">
           Submit rent proof with a receipt number or mobile money transaction ID.
         </p>
       </header>
 
-      <div className="grid gap-4 md:grid-cols-3">
+      <div className="grid grid-cols-3 gap-2 sm:gap-4">
         <StatCard label="Active tenancies" value={`${tenancies.length}`} />
         <StatCard label="Awaiting approval" value={`${submittedPayments}`} />
         <StatCard
@@ -865,8 +875,8 @@ export default function TenantPaymentsPage() {
         </p>
       ) : null}
 
-      <div className="rounded-3xl border border-slate-900 bg-slate-900/40 p-6">
-        <div className="flex flex-wrap items-start justify-between gap-3">
+      <div className="rounded-3xl border border-slate-900 bg-slate-900/40 p-4 sm:p-6">
+        <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between">
           <div>
             <h2 className="text-lg font-semibold text-white">Lease payment timeline</h2>
             <p className="mt-1 text-xs text-slate-400">
@@ -875,19 +885,18 @@ export default function TenantPaymentsPage() {
           </div>
 
           {leaseCycles.length > 0 ? (
-            <div className="inline-flex items-center gap-2 rounded-2xl border border-slate-800 bg-slate-950/60 px-2 py-1">
+            <div className="flex w-full items-center justify-between gap-2 rounded-2xl border border-slate-800 bg-slate-950/60 px-2 py-1 sm:inline-flex sm:w-auto sm:justify-start">
               <button
                 type="button"
                 onClick={() => setSelectedCycleIndex((value) => Math.max(0, value - 1))}
                 disabled={selectedCycleIndex <= 0}
-                className="rounded-xl border border-slate-700 px-2 py-1 text-xs text-slate-200 transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
+                className="rounded-xl border border-slate-700 px-3 py-2 text-xs text-slate-200 transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40 sm:px-2 sm:py-1"
+                aria-label="Previous lease cycle"
               >
-                Previous
+                Prev
               </button>
-              <span className="px-2 text-xs uppercase tracking-[0.15em] text-slate-300">
-                {selectedCycle
-                  ? `${selectedCycle.start.toLocaleDateString()} - ${selectedCycle.end.toLocaleDateString()}`
-                  : "No cycle"}
+              <span className="px-1 text-center text-[11px] text-slate-300 sm:px-2 sm:text-xs">
+                {selectedCycle ? formatCycleRange(selectedCycle) : "No cycle"}
               </span>
               <button
                 type="button"
@@ -895,7 +904,8 @@ export default function TenantPaymentsPage() {
                   setSelectedCycleIndex((value) => Math.min(leaseCycles.length - 1, value + 1))
                 }
                 disabled={selectedCycleIndex >= leaseCycles.length - 1}
-                className="rounded-xl border border-slate-700 px-2 py-1 text-xs text-slate-200 transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
+                className="rounded-xl border border-slate-700 px-3 py-2 text-xs text-slate-200 transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40 sm:px-2 sm:py-1"
+                aria-label="Next lease cycle"
               >
                 Next
               </button>
@@ -955,19 +965,20 @@ export default function TenantPaymentsPage() {
               </p>
             ) : null}
 
-            <div className="mt-5 flex flex-wrap gap-2 text-[11px] uppercase tracking-[0.15em]">
+            <div className="mt-5 flex flex-wrap gap-2 text-[10px] uppercase tracking-[0.12em] sm:text-[11px] sm:tracking-[0.15em]">
               {timelineLegend.map((item) => (
                 <span
                   key={item.key}
-                  className={`rounded-full border px-3 py-1 ${item.className}`}
+                  className={`rounded-full border px-2.5 py-1 sm:px-3 ${item.className}`}
                 >
                   {item.label}
                 </span>
               ))}
             </div>
 
-            <div className="no-scrollbar mt-4 overflow-x-auto overflow-y-visible pb-2" onClick={() => setPinnedMonthKey(null)}>
-              <div className="flex min-w-230 gap-2">
+            <p className="mt-4 text-[11px] text-slate-500">Tap a month for payment details.</p>
+            <div className="mt-2" onClick={() => setPinnedMonthKey(null)}>
+              <div className="grid grid-cols-4 gap-x-2 gap-y-4 sm:grid-cols-6 lg:grid-cols-12">
                 {timelineMonths.map((month, monthIndex) => {
                   const segmentClass =
                     month.status === "paid"
@@ -988,24 +999,28 @@ export default function TenantPaymentsPage() {
                         : "left-1/2 -translate-x-1/2";
 
                   return (
-                    <div key={month.key} className="group relative min-w-18 flex-1">
-                      <p className="text-center text-[11px] uppercase tracking-[0.18em] text-slate-400">
+                    <div key={month.key} className="group relative min-w-0">
+                      <p className="text-center text-[11px] uppercase tracking-[0.12em] text-slate-400 sm:tracking-[0.18em]">
                         {month.label}
                       </p>
                       <button
                         type="button"
-                        className={`relative mt-2 h-8 w-full rounded-xl border ${segmentClass}`}
+                        className={`relative mt-2 h-9 w-full rounded-xl border ${segmentClass} ${
+                          isPinned ? "ring-2 ring-slate-200/70" : ""
+                        }`}
                         onClick={(event) => {
                           event.stopPropagation();
                           setPinnedMonthKey((current) => (current === month.key ? null : month.key));
                         }}
                         aria-label={`${month.label} payment details`}
                       >
-                        <span className="absolute -right-px top-0 h-8 w-px bg-slate-200/70" />
+                        <span className="absolute -right-px top-0 h-9 w-px bg-slate-200/70" />
                       </button>
 
                       <div
-                        className={`pointer-events-none absolute top-12 z-20 hidden w-64 rounded-2xl border border-slate-700 bg-slate-950/95 p-3 text-[11px] text-slate-200 shadow-xl group-hover:block group-focus-within:block ${tooltipPositionClass}`}
+                        className={`pointer-events-none absolute top-12 z-20 hidden w-64 rounded-2xl border border-slate-700 bg-slate-950/95 p-3 text-[11px] text-slate-200 shadow-xl ${
+                          isPinned ? "" : "lg:group-hover:block"
+                        } ${tooltipPositionClass}`}
                       >
                         <p className="font-semibold text-slate-100">{month.label} billing window</p>
                         <p className="mt-1 text-slate-400">{monthRange}</p>
@@ -1052,7 +1067,7 @@ export default function TenantPaymentsPage() {
             </div>
 
             {pinnedMonth ? (
-              <div className="mt-4 rounded-2xl border border-slate-700 bg-slate-950/95 p-4 text-xs text-slate-200">
+              <div className="mt-4 rounded-2xl border border-slate-700 bg-slate-950/95 p-3 text-xs text-slate-200 sm:p-4">
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <p className="font-semibold text-slate-100">{pinnedMonth.label} billing window</p>
@@ -1108,10 +1123,10 @@ export default function TenantPaymentsPage() {
         )}
       </div>
 
-      <div className="grid gap-6 lg:grid-cols-[1fr_1.1fr]">
+      <div className="grid gap-4 sm:gap-6 lg:grid-cols-[1fr_1.1fr]">
         <form
           onSubmit={submitPayment}
-          className="grid gap-4 rounded-3xl border border-slate-900 bg-slate-900/40 p-6"
+          className="grid min-w-0 gap-4 rounded-3xl border border-slate-900 bg-slate-900/40 p-4 sm:p-6"
         >
           <h2 className="text-lg font-semibold text-white">Submit rent payment</h2>
 
@@ -1135,11 +1150,12 @@ export default function TenantPaymentsPage() {
             </select>
           </label>
 
-          <div className="grid gap-4 sm:grid-cols-2">
-            <label className="grid gap-2 text-sm text-slate-200">
+          <div className="grid grid-cols-[1fr_7rem] gap-3 sm:grid-cols-2 sm:gap-4">
+            <label className="grid min-w-0 gap-2 text-sm text-slate-200">
               Amount
               <input
                 type="number"
+                inputMode="decimal"
                 min="0"
                 step="0.01"
                 value={amount}
@@ -1152,6 +1168,7 @@ export default function TenantPaymentsPage() {
             <label className="grid gap-2 text-sm text-slate-200">
               Currency
               <input
+                autoCapitalize="characters"
                 value={currency}
                 onChange={(event) => setCurrency(event.target.value.toUpperCase())}
                 maxLength={8}
@@ -1163,7 +1180,7 @@ export default function TenantPaymentsPage() {
 
           <div className="grid gap-4">
             <div className="grid gap-2 text-sm text-slate-200">
-              <div className="flex items-center justify-between gap-3">
+              <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
                 <p>
                   Covered lease months <span className="text-xs text-slate-400">(tap all months this payment covers)</span>
                 </p>
@@ -1172,7 +1189,7 @@ export default function TenantPaymentsPage() {
                 </p>
               </div>
 
-              <div className="grid gap-2 sm:grid-cols-3">
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                 {billingMonths.map((month) => {
                   const selected = selectedCoverageMonthKeys.includes(month.key);
                   return (
@@ -1206,22 +1223,22 @@ export default function TenantPaymentsPage() {
               ) : null}
             </div>
 
-            <div className="grid gap-4 sm:grid-cols-2">
-              <label className="grid gap-2 text-sm text-slate-200">
+            <div className="grid grid-cols-2 gap-3 sm:gap-4">
+              <label className="grid min-w-0 gap-2 text-sm text-slate-200">
                 Billing period start
                 <input
                   value={derivedPeriodStart}
                   readOnly
-                  className="rounded-2xl border border-slate-800 bg-slate-950 px-4 py-3 text-slate-300 outline-none"
+                  className="w-full rounded-2xl border border-slate-800 bg-slate-950 px-3 py-3 text-slate-300 outline-none sm:px-4"
                 />
               </label>
 
-              <label className="grid gap-2 text-sm text-slate-200">
+              <label className="grid min-w-0 gap-2 text-sm text-slate-200">
                 Billing period end
                 <input
                   value={derivedPeriodEnd}
                   readOnly
-                  className="rounded-2xl border border-slate-800 bg-slate-950 px-4 py-3 text-slate-300 outline-none"
+                  className="w-full rounded-2xl border border-slate-800 bg-slate-950 px-3 py-3 text-slate-300 outline-none sm:px-4"
                 />
               </label>
             </div>
@@ -1261,7 +1278,7 @@ export default function TenantPaymentsPage() {
                           : "text-rose-200";
 
                     return (
-                      <li key={`${month.key}-preview`} className="flex items-center justify-between gap-3">
+                      <li key={`${month.key}-preview`} className="flex items-start justify-between gap-3">
                         <span>
                           {monthTitle(month)}{" "}
                           <span className="text-slate-500">({formatMoney(split, currency)})</span>
@@ -1331,7 +1348,7 @@ export default function TenantPaymentsPage() {
           ) : null}
         </form>
 
-        <div className="rounded-3xl border border-slate-900 bg-slate-900/40 p-6">
+        <div className="min-w-0 rounded-3xl border border-slate-900 bg-slate-900/40 p-4 sm:p-6">
           <h2 className="text-lg font-semibold text-white">Payment history</h2>
           {payments.length === 0 ? (
             <p className="mt-3 text-sm text-slate-400">No payments submitted yet.</p>
@@ -1342,20 +1359,20 @@ export default function TenantPaymentsPage() {
                   key={payment.id}
                   className="rounded-2xl border border-slate-800 bg-slate-950/50 px-4 py-3"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="font-semibold text-slate-100">
+                  <div className="flex items-start justify-between gap-2">
+                    <p className="min-w-0 font-semibold break-words text-slate-100">
                       {payment.currency} {Number(payment.amount).toLocaleString()} - {payment.properties?.title || "Rental"}
                     </p>
-                    <span className={`rounded-full border px-3 py-1 text-[11px] uppercase tracking-[0.15em] ${statusClass(payment.status)}`}>
+                    <span className={`shrink-0 rounded-full border px-2.5 py-1 text-[10px] uppercase tracking-[0.12em] sm:px-3 sm:text-[11px] sm:tracking-[0.15em] ${statusClass(payment.status)}`}>
                       {payment.status}
                     </span>
                   </div>
                   <p className="mt-1 text-xs text-slate-400">
                     {formatBillingPeriod(payment.payment_period_start, payment.payment_period_end)} - {formatMethod(payment.payment_method)}
                   </p>
-                  <p className="mt-1 text-xs text-slate-400">Ref: {payment.reference_code}</p>
+                  <p className="mt-1 text-xs break-all text-slate-400">Ref: {payment.reference_code}</p>
                   {payment.note ? (
-                    <p className="mt-2 rounded-xl border border-slate-800 bg-slate-900/60 px-3 py-2 text-xs text-slate-300">
+                    <p className="mt-2 rounded-xl border border-slate-800 bg-slate-900/60 px-3 py-2 text-xs break-words text-slate-300">
                       {payment.note}
                     </p>
                   ) : null}
@@ -1376,9 +1393,9 @@ export default function TenantPaymentsPage() {
 
 function StatCard({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-3xl border border-slate-900 bg-slate-900/40 p-5">
-      <p className="text-xs uppercase tracking-[0.2em] text-slate-500">{label}</p>
-      <p className="mt-2 text-2xl font-semibold text-white">{value}</p>
+    <div className="min-w-0 rounded-2xl border border-slate-900 bg-slate-900/40 p-3 sm:rounded-3xl sm:p-5">
+      <p className="text-[10px] uppercase tracking-[0.12em] text-slate-500 sm:text-xs sm:tracking-[0.2em]">{label}</p>
+      <p className="mt-1 text-xl font-semibold text-white sm:mt-2 sm:text-2xl">{value}</p>
     </div>
   );
 }

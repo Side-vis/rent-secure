@@ -176,16 +176,16 @@ export default function TenantMaintenancePage() {
   }
 
   return (
-    <section className="grid gap-6">
-      <header className="rounded-3xl border border-slate-900 bg-linear-to-br from-slate-900/70 via-slate-950/70 to-slate-900/30 p-6">
+    <section className="grid gap-4 sm:gap-6">
+      <header className="rounded-3xl border border-slate-900 bg-linear-to-br from-slate-900/70 via-slate-950/70 to-slate-900/30 p-5 sm:p-6">
         <p className="text-xs uppercase tracking-[0.3em] text-slate-400">Maintenance</p>
-        <h1 className="mt-2 text-3xl font-semibold text-white">Request Maintenance</h1>
+        <h1 className="mt-2 text-2xl font-semibold text-white sm:text-3xl">Request Maintenance</h1>
         <p className="mt-2 text-sm text-slate-300">
           Report issues, set priority, and track landlord updates in one place.
         </p>
       </header>
 
-      <div className="grid gap-4 md:grid-cols-3">
+      <div className="grid grid-cols-3 gap-2 sm:gap-4">
         <StatCard label="Active tenancies" value={`${tenancies.length}`} />
         <StatCard label="Open requests" value={`${openCount}`} />
         <StatCard
@@ -200,10 +200,10 @@ export default function TenantMaintenancePage() {
         </p>
       ) : null}
 
-      <div className="grid gap-6 lg:grid-cols-[1fr_1.1fr]">
+      <div className="grid gap-4 sm:gap-6 lg:grid-cols-[1fr_1.1fr]">
         <form
           onSubmit={submitRequest}
-          className="grid gap-4 rounded-3xl border border-slate-900 bg-slate-900/40 p-6"
+          className="grid min-w-0 gap-4 rounded-3xl border border-slate-900 bg-slate-900/40 p-4 sm:p-6"
         >
           <h2 className="text-lg font-semibold text-white">New request</h2>
 
@@ -274,7 +274,7 @@ export default function TenantMaintenancePage() {
                 type="date"
                 value={preferredVisitDate}
                 onChange={(event) => setPreferredVisitDate(event.target.value)}
-                className="rounded-2xl border border-slate-800 bg-slate-950 px-4 py-3 text-slate-100 outline-none ring-slate-600 focus:ring"
+                className="w-full min-w-0 rounded-2xl border border-slate-800 bg-slate-950 px-4 py-3 text-slate-100 outline-none ring-slate-600 focus:ring"
               />
             </label>
           </div>
@@ -282,6 +282,9 @@ export default function TenantMaintenancePage() {
           <label className="grid gap-2 text-sm text-slate-200">
             Contact phone (optional)
             <input
+              type="tel"
+              inputMode="tel"
+              autoComplete="tel"
               value={contactPhone}
               onChange={(event) => setContactPhone(event.target.value)}
               placeholder="Best phone for technician coordination"
@@ -304,7 +307,7 @@ export default function TenantMaintenancePage() {
           ) : null}
         </form>
 
-        <div className="rounded-3xl border border-slate-900 bg-slate-900/40 p-6">
+        <div className="min-w-0 rounded-3xl border border-slate-900 bg-slate-900/40 p-4 sm:p-6">
           <h2 className="text-lg font-semibold text-white">Request history</h2>
           {requests.length === 0 ? (
             <p className="mt-3 text-sm text-slate-400">No maintenance requests submitted yet.</p>
@@ -315,16 +318,16 @@ export default function TenantMaintenancePage() {
                   key={item.id}
                   className="rounded-2xl border border-slate-800 bg-slate-950/50 px-4 py-3"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="font-semibold text-slate-100">{item.title}</p>
-                    <span className={`rounded-full border px-3 py-1 text-[11px] uppercase tracking-[0.15em] ${statusClass(item.status)}`}>
+                  <div className="flex items-start justify-between gap-2">
+                    <p className="min-w-0 font-semibold break-words text-slate-100">{item.title}</p>
+                    <span className={`shrink-0 rounded-full border px-2.5 py-1 text-[10px] uppercase tracking-[0.12em] sm:px-3 sm:text-[11px] sm:tracking-[0.15em] ${statusClass(item.status)}`}>
                       {item.status.replace("_", " ")}
                     </span>
                   </div>
                   <p className="mt-1 text-xs text-slate-400">
                     {item.properties?.title || "Rental"} - Priority: {item.priority}
                   </p>
-                  <p className="mt-2 text-sm text-slate-300">{item.description}</p>
+                  <p className="mt-2 text-sm break-words whitespace-pre-line text-slate-300">{item.description}</p>
                   {item.preferred_visit_date ? (
                     <p className="mt-2 text-xs text-slate-400">
                       Preferred visit: {new Date(item.preferred_visit_date).toLocaleDateString()}
@@ -347,9 +350,9 @@ export default function TenantMaintenancePage() {
 
 function StatCard({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-3xl border border-slate-900 bg-slate-900/40 p-5">
-      <p className="text-xs uppercase tracking-[0.2em] text-slate-500">{label}</p>
-      <p className="mt-2 text-2xl font-semibold text-white">{value}</p>
+    <div className="min-w-0 rounded-2xl border border-slate-900 bg-slate-900/40 p-3 sm:rounded-3xl sm:p-5">
+      <p className="text-[10px] uppercase tracking-[0.12em] text-slate-500 sm:text-xs sm:tracking-[0.2em]">{label}</p>
+      <p className="mt-1 text-xl font-semibold text-white sm:mt-2 sm:text-2xl">{value}</p>
     </div>
   );
 }
